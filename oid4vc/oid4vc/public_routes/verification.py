@@ -42,7 +42,7 @@ from ..x509_identity import (
     conflict_response,
     resolve_client_identity,
 )
-from .constants import NONCE_BYTES
+from .constants import EXTERNAL_REQUEST_LIFETIME, NONCE_BYTES
 
 LOGGER = logging.getLogger(__name__)
 
@@ -74,6 +74,15 @@ def _build_client_metadata(
     return metadata
 
 
+def _request_object_response(token: str) -> web.Response:
+    """Return a request object with its registered media type (RFC 9101, 5.2.3)."""
+    return web.Response(
+        body=token.encode(),
+        content_type="application/oauth-authz-req+jwt",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @docs(tags=["oid4vp"], summary="Retrive OID4VP authorization request token")
 @match_info_schema(OID4VPRequestIDMatchSchema())
 async def get_request(request: web.Request):
@@ -86,6 +95,9 @@ async def get_request(request: web.Request):
     try:
         async with context.session() as session:
             record = await OID4VPRequest.retrieve_by_id(session, request_id)
+            if record.expires_at is not None and time.time() >= record.expires_at:
+                await record.delete_record(session)
+                raise web.HTTPNotFound(reason="The request has expired")
             # An identity that cannot sign (expired, or failing its checks)
             # stops the request before it is used up: no fallback to did:jwk.
             try:
@@ -112,7 +124,20 @@ async def get_request(request: web.Request):
                     "The verifier identity changed after this request "
                     "was created; create a new request"
                 )
-            await record.delete_record(session)
+            if pres.response_uri:
+                # The response goes to an external service, which already holds
+                # this nonce. The same signed object is served until it expires,
+                # so a wallet can retry a failed fetch.
+                if not identity or identity.response_uri != pres.response_uri:
+                    return conflict_response(
+                        "The verifier identity's response_uri changed after this "
+                        "request was created; create a new request"
+                    )
+                if record.request_object:
+                    return _request_object_response(record.request_object)
+            else:
+                await record.delete_record(session)
+                pres.nonce = token_urlsafe(NONCE_BYTES)
 
             if record.pres_def_id:
                 pres_def = await OID4VPPresDef.retrieve_by_id(session, record.pres_def_id)
@@ -120,7 +145,6 @@ async def get_request(request: web.Request):
                 dcql_query = await DCQLQuery.retrieve_by_id(session, record.dcql_query_id)
 
             pres.state = OID4VPPresentation.REQUEST_RETRIEVED
-            pres.nonce = token_urlsafe(NONCE_BYTES)
             pres.client_id = effective_client_id
             await pres.save(session=session, reason="Retrieved presentation request")
 
@@ -129,16 +153,21 @@ async def get_request(request: web.Request):
     except (StorageError, BaseModelError) as err:
         raise web.HTTPBadRequest(reason=err.roll_up) from err
 
-    now = int(time.time())
+    if pres.response_uri:
+        expires = record.expires_at
+        issued = expires - EXTERNAL_REQUEST_LIFETIME
+    else:
+        issued = int(time.time())
+        expires = issued + 120
     payload = {
         "iss": effective_client_id,
         # NOTE: Do NOT include 'sub' equal to client_id in OID4VP JAR.
         # RFC 7519: sub identifies the principal that is the subject of the JWT,
         # but the JAR does not have a meaningful 'subject'.  Including sub=client_id
         # triggers a security warning (potential for use as client auth assertion).
-        "iat": now,
-        "nbf": now,
-        "exp": now + 120,
+        "iat": issued,
+        "nbf": issued,
+        "exp": expires,
         "jti": str(uuid.uuid4()),
         # client_id: for an X.509 identity, "x509_hash:{base64url SHA-256 of
         # the leaf}" or "x509_san_dns:{dns_name}"; for did:jwk, the DID itself.
@@ -148,9 +177,8 @@ async def get_request(request: web.Request):
         # Do NOT add a separate client_id_scheme parameter — it causes failures.
         "client_id": effective_client_id,
         # The mdoc verifier rebuilds the same value (oid4vp_response_uri).
-        "response_uri": oid4vp_response_uri(
-            context.profile.settings, pres.presentation_id
-        ),
+        "response_uri": pres.response_uri
+        or oid4vp_response_uri(context.profile.settings, pres.presentation_id),
         "state": pres.presentation_id,
         "nonce": pres.nonce,
         "id_token_signing_alg_values_supported": ["ES256", "EdDSA"],
@@ -203,6 +231,12 @@ async def get_request(request: web.Request):
     )
 
     LOGGER.debug("TOKEN: %s", token)
+
+    if pres.response_uri:
+        record.request_object = token
+        async with context.session() as session:
+            await record.save(session=session, reason="Signed request object")
+        return _request_object_response(token)
 
     return web.Response(text=token)
 
@@ -367,6 +401,10 @@ async def post_response(request: web.Request):
 
     async with context.session() as session:
         record = await OID4VPPresentation.retrieve_by_id(session, presentation_id)
+
+    if record.response_uri:
+        # Verified by the external service only: never give it a verdict here.
+        raise web.HTTPNotFound(reason="This presentation is not answered here")
 
     try:
         if not isinstance(vp_token, str):

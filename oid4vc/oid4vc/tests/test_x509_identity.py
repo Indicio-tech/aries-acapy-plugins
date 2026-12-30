@@ -678,7 +678,7 @@ async def test_expired_identity_stops_signing(
     assert response.status == 409
     assert "register a renewed certificate" in response.text
 
-    request_record = MagicMock(pres_def_id=None, dcql_query_id="query-1")
+    request_record = MagicMock(pres_def_id=None, dcql_query_id="query-1", expires_at=None)
     request_record.delete_record = AsyncMock()
     monkeypatch.setattr(
         verification.OID4VPRequest,
@@ -766,11 +766,12 @@ async def test_request_object_uses_x509_hash(
         pres_def_id=None,
         dcql_query_id="query-1",
         vp_formats={"mso_mdoc": {"alg": ["ES256"]}},
+        expires_at=None,
     )
     request_record.delete_record = AsyncMock()
     expected = f"x509_hash:{xid.x509_hash(leaf)}"
     # As stored by the create route
-    pres = MagicMock(presentation_id="pres-1", client_id=expected)
+    pres = MagicMock(presentation_id="pres-1", client_id=expected, response_uri=None)
     pres.save = AsyncMock()
     jwt_sign = AsyncMock(return_value="signed-token")
     monkeypatch.setattr(
@@ -813,7 +814,7 @@ async def test_fetch_refused_when_identity_changed_since_create(
     profile, admin, root, wallet_key, monkeypatch
 ):
     await store_active(profile, root, wallet_key)
-    request_record = MagicMock(pres_def_id=None, dcql_query_id="query-1")
+    request_record = MagicMock(pres_def_id=None, dcql_query_id="query-1", expires_at=None)
     request_record.delete_record = AsyncMock()
     # Created while the tenant still used did:jwk
     pres = MagicMock(presentation_id="pres-1", client_id="did:jwk:example")

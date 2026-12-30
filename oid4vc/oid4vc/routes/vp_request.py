@@ -1,6 +1,8 @@
 """OID4VP request routes for admin API."""
 
+import time
 from datetime import datetime, timezone
+from secrets import token_urlsafe
 from urllib.parse import quote
 
 from acapy_agent.admin.request_context import AdminRequestContext
@@ -29,6 +31,7 @@ from ..models.request import (
     OID4VPRequest,
     OID4VPRequestSchema,
 )
+from ..public_routes.constants import EXTERNAL_REQUEST_LIFETIME, NONCE_BYTES
 from ..x509_identity import (
     ACTIVE_ID,
     PENDING_ID,
@@ -41,6 +44,7 @@ from ..x509_identity import (
     active_record,
     build_csr,
     check_chain,
+    check_response_uri,
     conflict_response,
     create_p256_did_jwk,
     delete_did_jwk_key,
@@ -131,9 +135,19 @@ async def create_oid4vp_request(request: web.Request):
         # This must match the client_id in the JAR payload.
         effective_client_id = identity.client_id if identity else jwk.did
 
+        # An external service that verifies the response needs the nonce before
+        # the wallet fetches the request, so it is made here and returned.
+        response_uri = identity.response_uri if identity else None
+        nonce = token_urlsafe(NONCE_BYTES) if response_uri else None
+        expires_at = (
+            int(time.time()) + EXTERNAL_REQUEST_LIFETIME if response_uri else None
+        )
+
         if pres_def_id := body.get("pres_def_id"):
             req_record = OID4VPRequest(
-                pres_def_id=pres_def_id, vp_formats=body["vp_formats"]
+                pres_def_id=pres_def_id,
+                vp_formats=body["vp_formats"],
+                expires_at=expires_at,
             )
             await req_record.save(session=session)
 
@@ -142,12 +156,16 @@ async def create_oid4vp_request(request: web.Request):
                 state=OID4VPPresentation.REQUEST_CREATED,
                 request_id=req_record.request_id,
                 client_id=effective_client_id,
+                nonce=nonce,
+                response_uri=response_uri,
             )
             await pres_record.save(session=session)
 
         elif dcql_query_id := body.get("dcql_query_id"):
             req_record = OID4VPRequest(
-                dcql_query_id=dcql_query_id, vp_formats=body["vp_formats"]
+                dcql_query_id=dcql_query_id,
+                vp_formats=body["vp_formats"],
+                expires_at=expires_at,
             )
             await req_record.save(session=session)
 
@@ -156,6 +174,8 @@ async def create_oid4vp_request(request: web.Request):
                 state=OID4VPPresentation.REQUEST_CREATED,
                 request_id=req_record.request_id,
                 client_id=effective_client_id,
+                nonce=nonce,
+                response_uri=response_uri,
             )
             await pres_record.save(session=session)
         else:
@@ -307,6 +327,17 @@ class RegisterX509IdentitySchema(OpenAPISchema):
                 "x509_san_dns only: the DNS name used as client_id; it must be "
                 "a dNSName SAN of the leaf certificate"
             )
+        },
+    )
+    response_uri = fields.Str(
+        required=False,
+        metadata={
+            "description": (
+                "x509_san_dns only: an external https address, on the same host "
+                "as client_id, that receives and verifies wallet responses "
+                "instead of this agent. Omit it to have this agent receive them"
+            ),
+            "example": "https://verifier.example.org/response",
         },
     )
     verification_method = fields.Str(
@@ -466,10 +497,13 @@ async def register_x509_identity(request: web.Request):
                 dns_name=dns_name,
                 roots=load_trust_roots(context.profile.settings),
             )
+            response_uri = body.get("response_uri")
+            if response_uri is not None:
+                response_uri = check_response_uri(response_uri, scheme, dns_name)
         except X509IdentityError as err:
             raise web.HTTPBadRequest(reason=str(err)) from err
 
-        record = active_record(checked, scheme, verification_method)
+        record = active_record(checked, scheme, verification_method, response_uri)
         record["managed_key"] = bool(
             pending and pending["verification_method"] == verification_method
         )

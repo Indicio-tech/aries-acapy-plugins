@@ -283,6 +283,18 @@ By default a tenant signs OID4VP request objects with a `did:jwk` and uses that 
 
 An expired or not-yet-valid certificate anywhere in the chain stops request creation and request fetch (409); there is no fallback to `did:jwk`. A request whose verifier identity changed after it was created is refused at fetch (409), because the request object's `client_id` must equal the one in the link (OpenID4VP 1.0, 5.10.1). A record registered before these checks existed is checked on first use and refused if it fails. Tenants without an identity are unchanged.
 
+#### Sending responses to an external service
+
+A service that verifies responses itself, on the tenant's own domain, can receive them instead of this plugin. Register the identity with `client_id_scheme: "x509_san_dns"` and a `response_uri`, for example `"https://verifier.example.org/response"`. It must be https, on the same host as `client_id`, with a plain path and no port, query or fragment. For requests created while that identity is active:
+
+- the create response also returns `presentation.nonce`, `presentation.response_uri` and `request.expires_at`. `presentation.presentation_id` is the request's `state`;
+- the request object carries that `response_uri` and `nonce`, and is served as `application/oauth-authz-req+jwt`;
+- the same signed object is served until it expires, 10 minutes after creation, then the answer is 404;
+- this plugin never verifies the response: a response posted to its own route is refused with 404, and the presentation stays `request-retrieved`. The external service must check the signature, nonce, `aud` and holder binding, and accept each `state` once;
+- if the identity's `response_uri` changes before the fetch, the fetch is refused with 409.
+
+Renewing the certificate without `response_uri` returns responses to this plugin. **Before rolling back to an earlier plugin version,** delete any presentation and open request created this way: earlier versions cannot load those records.
+
 ### Creating Supported Credential Records
 
 To issue a credential using OpenID4VCI, the Issuer must first prepare credential issuer metadata including which credentials the Issuer can issue. Below is an example payload to the `POST /oid4vci/credential-supported/create/jwt` endpoint:

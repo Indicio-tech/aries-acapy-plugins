@@ -26,6 +26,8 @@ class OID4VPRequest(BaseRecord):
         pres_def_id: Optional[str] = None,
         dcql_query_id: Optional[str] = None,
         vp_formats: Dict[str, Any],
+        expires_at: Optional[int] = None,
+        request_object: Optional[str] = None,
         **kwargs,
     ) -> None:
         """Initialize a OID4VPRequest instance."""
@@ -35,6 +37,10 @@ class OID4VPRequest(BaseRecord):
         self.pres_def_id = pres_def_id
         self.dcql_query_id = dcql_query_id
         self.vp_formats = vp_formats
+        # Only for a request answered at an external response_uri: when it stops
+        # being served, and the signed object once it has been fetched.
+        self.expires_at = expires_at
+        self.request_object = request_object
 
     @property
     def request_id(self) -> str:
@@ -50,6 +56,11 @@ class OID4VPRequest(BaseRecord):
             result["pres_def_id"] = self.pres_def_id
         if self.dcql_query_id is not None:
             result["dcql_query_id"] = self.dcql_query_id
+        # Left out when unset, so other requests are stored as before.
+        if self.expires_at is not None:
+            result["expires_at"] = self.expires_at
+        if self.request_object is not None:
+            result["request_object"] = self.request_object
         return result
 
 
@@ -86,5 +97,15 @@ class OID4VPRequestSchema(BaseRecordSchema):
         required=True,
         metadata={
             "description": "Expected presentation formats from the holder",
+        },
+    )
+
+    expires_at = fields.Int(
+        required=False,
+        metadata={
+            "description": (
+                "When the request stops being served, in seconds since the epoch. "
+                "Only for a request answered at an external response_uri"
+            ),
         },
     )

@@ -12,12 +12,17 @@ Records (all in the tenant's own storage):
 - active: the identity requests are signed with;
 - pending: an open CSR, until its chain is registered;
 - previous: the identity the active one replaced, kept for rollback.
+
+An x509_san_dns identity can name an external ``response_uri``: a service of
+the same tenant, on the certificate's own DNS name, that receives and verifies
+the wallet's response instead of this plugin.
 """
 
 import base64
 import hashlib
 import json
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import List, Optional
@@ -82,6 +87,11 @@ SUBJECT_MAX_LENGTHS = {
 }
 SAN_MAX_LENGTHS = {"dns": 253, "uri": 2048}
 
+RESPONSE_URI_MAX_LENGTH = 2048
+DNS_NAME = re.compile(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+# Unreserved characters and "/" only: nothing encoded, so nothing to misread.
+RESPONSE_URI_PATH = re.compile(r"(/[A-Za-z0-9._~-]+)+")
+
 # Last day an expiry warning was logged, per tenant, so the log stays quiet.
 _warned_on: dict = {}
 
@@ -112,6 +122,7 @@ class ClientIdentity:
     client_id: str
     x5c: List[str]
     verification_method: str
+    response_uri: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------
@@ -566,9 +577,47 @@ def check_chain(
     )
 
 
-def active_record(checked: CheckedChain, scheme: str, verification_method: str) -> dict:
+def check_response_uri(response_uri, scheme: str, dns_name: Optional[str]) -> str:
+    """Check an external response_uri and return it.
+
+    It must be https, on the DNS name the certificate names (the client_id), on
+    the default port, with a plain path. So a tenant can only send wallets to a
+    host its own certificate covers.
+    """
+    if scheme != SCHEME_X509_SAN_DNS:
+        raise X509IdentityError(
+            'response_uri is only used with client_id_scheme "x509_san_dns"'
+        )
+    if not isinstance(response_uri, str) or not response_uri:
+        raise X509IdentityError("response_uri must be a string")
+    if len(response_uri) > RESPONSE_URI_MAX_LENGTH:
+        raise X509IdentityError(
+            f"response_uri must be at most {RESPONSE_URI_MAX_LENGTH} characters"
+        )
+    if not dns_name or not DNS_NAME.fullmatch(dns_name):
+        raise X509IdentityError(
+            "response_uri needs a client_id that is one full DNS name, no wildcard"
+        )
+    prefix = f"https://{dns_name}"
+    path = response_uri.removeprefix(prefix)
+    if path == response_uri or not RESPONSE_URI_PATH.fullmatch(path):
+        raise X509IdentityError(
+            "response_uri must be https, on the same host as client_id, with a "
+            "path and no port, query, fragment or encoded characters"
+        )
+    if any(part in (".", "..") for part in path.split("/")):
+        raise X509IdentityError("response_uri must not have . or .. in its path")
+    return response_uri
+
+
+def active_record(
+    checked: CheckedChain,
+    scheme: str,
+    verification_method: str,
+    response_uri: Optional[str] = None,
+) -> dict:
     """Return the stored form of a checked identity."""
-    return {
+    record = {
         "state": "active",
         "client_id_scheme": scheme,
         "client_id": checked.client_id,
@@ -584,6 +633,9 @@ def active_record(checked: CheckedChain, scheme: str, verification_method: str) 
         "checked": True,
         "checked_at": datetime.now(timezone.utc).isoformat(),
     }
+    if response_uri is not None:
+        record["response_uri"] = response_uri
+    return record
 
 
 def chain_from_record(record: dict) -> List[x509.Certificate]:
@@ -623,7 +675,10 @@ async def recheck_record(
         dns_name=dns_name,
         roots=load_trust_roots(settings),
     )
-    return active_record(checked, scheme, verification_method)
+    response_uri = record.get("response_uri")
+    if response_uri is not None:
+        response_uri = check_response_uri(response_uri, scheme, dns_name)
+    return active_record(checked, scheme, verification_method, response_uri)
 
 
 # ---------------------------------------------------------------------------
@@ -700,4 +755,5 @@ async def resolve_client_identity(
         client_id=record["client_id"],
         x5c=x5c,
         verification_method=record["verification_method"],
+        response_uri=record.get("response_uri"),
     )

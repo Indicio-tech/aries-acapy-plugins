@@ -44,6 +44,7 @@ class OID4VPPresentation(BaseRecord):
         request_id: str,
         nonce: Optional[str] = None,
         client_id: Optional[str] = None,
+        response_uri: Optional[str] = None,
         **kwargs,
     ) -> None:
         """Initialize an OID4VP Presentation instance."""
@@ -58,6 +59,8 @@ class OID4VPPresentation(BaseRecord):
         self.dcql_query_id = dcql_query_id
         self.nonce = nonce  # in request
         self.client_id = client_id
+        # Set only when the response goes to an external response_uri.
+        self.response_uri = response_uri
 
     @property
     def presentation_id(self) -> str:
@@ -67,7 +70,7 @@ class OID4VPPresentation(BaseRecord):
     @property
     def record_value(self) -> dict:
         """Return dict representation of the exchange record for storage."""
-        return {
+        result = {
             prop: getattr(self, prop)
             for prop in (
                 "errors",
@@ -77,6 +80,10 @@ class OID4VPPresentation(BaseRecord):
                 "client_id",
             )
         }
+        # Left out when unset, so other presentations are stored as before.
+        if self.response_uri is not None:
+            result["response_uri"] = self.response_uri
+        return result
 
     @classmethod
     async def retrieve_by_request_id(
@@ -129,6 +136,17 @@ class OID4VPPresentationSchema(BaseRecordSchema):
         required=False,
         metadata={
             "description": "DID used as client_id in the OID4VP request",
+        },
+    )
+
+    response_uri = fields.Str(
+        required=False,
+        metadata={
+            "description": (
+                "External address the wallet sends its response to, when the "
+                "tenant's X.509 identity names one. This plugin does not receive "
+                "or verify that response"
+            ),
         },
     )
 
