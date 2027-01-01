@@ -88,7 +88,9 @@ SUBJECT_MAX_LENGTHS = {
 SAN_MAX_LENGTHS = {"dns": 253, "uri": 2048}
 
 RESPONSE_URI_MAX_LENGTH = 2048
-DNS_NAME = re.compile(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+")
+_LABEL = r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?"
+# Two or more labels; the last is not a number, so an IP address is not a name.
+DNS_NAME = re.compile(rf"(?!.*\.[0-9]+$){_LABEL}(\.{_LABEL})+")
 # Unreserved characters and "/" only: nothing encoded, so nothing to misread.
 RESPONSE_URI_PATH = re.compile(r"(/[A-Za-z0-9._~-]+)+")
 

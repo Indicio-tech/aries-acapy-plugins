@@ -209,6 +209,8 @@ async def test_rollback_brings_back_the_address(admin, root):
         f"https://{DNS}/r/",
         f"https://{DNS}//r",
         f"https://{DNS}:8443/r",
+        f"https://{DNS}:443/r",
+        f"https://{DNS.title()}/r",
         f"https://{DNS}/r?x=1",
         f"https://{DNS}/r#x",
         f"https://{DNS}/r%2e",
@@ -321,3 +323,9 @@ async def test_bad_acr_values_is_refused(admin, root, profile, value):
     with pytest.raises(web.HTTPBadRequest) as refused:
         await create(admin, profile, acr_values=value)
     assert "acr_values must be" in refused.value.reason
+
+
+@pytest.mark.parametrize("name", ["192.0.2.10", "-a.example.org", "a-.example.org"])
+def test_response_uri_needs_a_real_dns_name(name):
+    with pytest.raises(xid.X509IdentityError, match="one full DNS name"):
+        xid.check_response_uri(f"https://{name}/r", xid.SCHEME_X509_SAN_DNS, name)
