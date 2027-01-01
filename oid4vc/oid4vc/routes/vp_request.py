@@ -1,8 +1,10 @@
 """OID4VP request routes for admin API."""
 
+import re
 import time
 from datetime import datetime, timezone
 from secrets import token_urlsafe
+from typing import Optional
 from urllib.parse import quote
 
 from acapy_agent.admin.request_context import AdminRequestContext
@@ -60,6 +62,11 @@ from ..x509_identity import (
     validate_csr_input,
 )
 
+# acr_values (OpenID Connect Core 1.0, 3.1.2.1): values separated by single spaces,
+# printable ASCII without quotes or backslashes.
+ACR_VALUES_MAX_LENGTH = 512
+ACR_VALUES = re.compile(r"[!#-\[\]-~]+( [!#-\[\]-~]+)*")
+
 
 class CreateOID4VPReqResponseSchema(OpenAPISchema):
     """Response schema for creating an OID4VP Request."""
@@ -108,6 +115,45 @@ class CreateOID4VPReqRequestSchema(OpenAPISchema):
         },
     )
 
+    acr_values = fields.Str(
+        required=False,
+        metadata={
+            "description": (
+                "Authentication context classes to ask the wallet for, such as a "
+                "face check, separated by single spaces. Only when the tenant's "
+                "X.509 identity names an external response_uri: that service must "
+                "check the acr in the answer, because this agent does not"
+            ),
+        },
+    )
+
+
+def check_acr_values(body: dict, response_uri: Optional[str]) -> Optional[str]:
+    """Check the acr_values of a create call and return it, or None when absent.
+
+    This plugin does not check acr in a response, so it only asks for one when an
+    external service verifies the response. Otherwise a presentation could read as
+    verified although the authentication that was asked for never happened.
+    """
+    if "acr_values" not in body:
+        return None
+    acr_values = body["acr_values"]
+    if (
+        not isinstance(acr_values, str)
+        or len(acr_values) > ACR_VALUES_MAX_LENGTH
+        or not ACR_VALUES.fullmatch(acr_values)
+    ):
+        raise web.HTTPBadRequest(
+            reason="acr_values must be one or more values separated by single "
+            f"spaces, at most {ACR_VALUES_MAX_LENGTH} characters"
+        )
+    if not response_uri:
+        raise web.HTTPBadRequest(
+            reason="acr_values needs a verifier identity with an external "
+            "response_uri: this agent does not check acr in the response"
+        )
+    return acr_values
+
 
 @docs(
     tags=["oid4vp"],
@@ -138,6 +184,7 @@ async def create_oid4vp_request(request: web.Request):
         # An external service that verifies the response needs the nonce before
         # the wallet fetches the request, so it is made here and returned.
         response_uri = identity.response_uri if identity else None
+        acr_values = check_acr_values(body, response_uri)
         nonce = token_urlsafe(NONCE_BYTES) if response_uri else None
         expires_at = (
             int(time.time()) + EXTERNAL_REQUEST_LIFETIME if response_uri else None
@@ -148,6 +195,7 @@ async def create_oid4vp_request(request: web.Request):
                 pres_def_id=pres_def_id,
                 vp_formats=body["vp_formats"],
                 expires_at=expires_at,
+                acr_values=acr_values,
             )
             await req_record.save(session=session)
 
@@ -166,6 +214,7 @@ async def create_oid4vp_request(request: web.Request):
                 dcql_query_id=dcql_query_id,
                 vp_formats=body["vp_formats"],
                 expires_at=expires_at,
+                acr_values=acr_values,
             )
             await req_record.save(session=session)
 

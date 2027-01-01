@@ -208,6 +208,8 @@ async def get_request(request: web.Request):
         payload["presentation_definition"] = pres_def.pres_def
     if dcql_query is not None:
         payload["dcql_query"] = dcql_query.record_value
+    if record.acr_values is not None:
+        payload["acr_values"] = record.acr_values
 
     if identity:
         headers = {

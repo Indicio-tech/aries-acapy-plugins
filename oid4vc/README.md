@@ -292,6 +292,7 @@ A service that verifies responses itself, on the tenant's own domain, can receiv
 - the same signed object is served until it expires, 10 minutes after creation, then the answer is 404;
 - this plugin never verifies the response: a response posted to its own route is refused with 404, and the presentation stays `request-retrieved`. The external service must check the signature, nonce, `aud` and holder binding, and accept each `state` once;
 - if the identity's `response_uri` changes before the fetch, the fetch is refused with 409.
+- the create call also accepts `acr_values` (one or more values separated by single spaces), to ask the wallet for an authentication such as a face check. It goes into the signed request as sent and is returned as `request.acr_values`. An earlier plugin version may ignore it, so check that it came back before you show the request. The external service must check the `acr` in the answer. Without an external `response_uri` it is refused with 400, because this plugin does not check `acr`.
 
 Renewing the certificate without `response_uri` returns responses to this plugin. **Before rolling back to an earlier plugin version,** delete any presentation and open request created this way: earlier versions cannot load those records.
 

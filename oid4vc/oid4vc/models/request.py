@@ -28,6 +28,7 @@ class OID4VPRequest(BaseRecord):
         vp_formats: Dict[str, Any],
         expires_at: Optional[int] = None,
         request_object: Optional[str] = None,
+        acr_values: Optional[str] = None,
         **kwargs,
     ) -> None:
         """Initialize a OID4VPRequest instance."""
@@ -41,6 +42,7 @@ class OID4VPRequest(BaseRecord):
         # being served, and the signed object once it has been fetched.
         self.expires_at = expires_at
         self.request_object = request_object
+        self.acr_values = acr_values
 
     @property
     def request_id(self) -> str:
@@ -61,6 +63,8 @@ class OID4VPRequest(BaseRecord):
             result["expires_at"] = self.expires_at
         if self.request_object is not None:
             result["request_object"] = self.request_object
+        if self.acr_values is not None:
+            result["acr_values"] = self.acr_values
         return result
 
 
@@ -106,6 +110,16 @@ class OID4VPRequestSchema(BaseRecordSchema):
             "description": (
                 "When the request stops being served, in seconds since the epoch. "
                 "Only for a request answered at an external response_uri"
+            ),
+        },
+    )
+
+    acr_values = fields.Str(
+        required=False,
+        metadata={
+            "description": (
+                "Authentication context classes the wallet is asked for, separated "
+                "by spaces. Only for a request answered at an external response_uri"
             ),
         },
     )

@@ -14,6 +14,7 @@ from oid4vc import x509_identity as xid
 from oid4vc.config import oid4vp_response_uri
 from oid4vc.models.dcql_query import DCQLQuery
 from oid4vc.models.presentation import OID4VPPresentation
+from oid4vc.models.presentation_definition import OID4VPPresDef
 from oid4vc.models.request import OID4VPRequest
 from oid4vc.public_routes import verification
 from oid4vc.public_routes.constants import EXTERNAL_REQUEST_LIFETIME
@@ -46,14 +47,18 @@ async def register(admin, root, response_uri=REPLY, dns_name=DNS):
     return body_of(await call(vp_request.register_x509_identity, admin, body=body))
 
 
-async def create(admin, profile):
+async def create(admin, profile, **extra):
     async with profile.session() as session:
         query = DCQLQuery(credentials=[])
         await query.save(session)
     response = await call(
         vp_request.create_oid4vp_request,
         admin,
-        body={"dcql_query_id": query.dcql_query_id, "vp_formats": VP_FORMATS},
+        body={
+            "dcql_query_id": query.dcql_query_id,
+            "vp_formats": VP_FORMATS,
+            **extra,
+        },
     )
     return body_of(response)
 
@@ -235,3 +240,84 @@ def test_response_uri_needs_san_dns_and_one_full_name():
 async def test_register_refuses_a_bad_address_with_400(admin, root):
     with pytest.raises(web.HTTPBadRequest, match="same host as client_id"):
         await register(admin, root, response_uri="https://other.example.org/r")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acr", ["urn:example:acr:face", "urn:a:1 urn:b:2"])
+async def test_acr_values_is_returned_and_signed(admin, root, profile, acr):
+    await register(admin, root)
+    created = await create(admin, profile, acr_values=acr)
+    assert created["request"]["acr_values"] == acr
+    first = await fetch(admin, created)
+    assert part(first.text, 1)["acr_values"] == acr
+    assert (await fetch(admin, created)).text == first.text
+
+
+@pytest.mark.asyncio
+async def test_acr_values_with_a_presentation_definition(admin, root, profile):
+    await register(admin, root)
+    async with profile.session() as session:
+        pres_def = OID4VPPresDef(pres_def={"id": "p", "input_descriptors": []})
+        await pres_def.save(session)
+    created = body_of(
+        await call(
+            vp_request.create_oid4vp_request,
+            admin,
+            body={
+                "pres_def_id": pres_def.pres_def_id,
+                "vp_formats": VP_FORMATS,
+                "acr_values": "urn:example:acr:face",
+            },
+        )
+    )
+    payload = part((await fetch(admin, created)).text, 1)
+    assert payload["acr_values"] == "urn:example:acr:face"
+
+
+@pytest.mark.asyncio
+async def test_no_acr_values_leaves_it_out(admin, root, profile):
+    await register(admin, root)
+    created = await create(admin, profile)
+    assert "acr_values" not in created["request"]
+    assert "acr_values" not in part((await fetch(admin, created)).text, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", [False, True])
+async def test_acr_values_is_refused_when_this_plugin_verifies(
+    admin, root, profile, identity
+):
+    if identity:
+        await register(admin, root, response_uri=None)
+    with pytest.raises(web.HTTPBadRequest) as refused:
+        await create(admin, profile, acr_values="urn:example:acr:face")
+    assert "does not check acr" in refused.value.reason
+    async with profile.session() as session:
+        assert await OID4VPRequest.query(session) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        " ",
+        None,
+        7,
+        ["urn:a"],
+        " urn:a",
+        "urn:a ",
+        "urn:a  urn:b",
+        "urn:a\n",
+        "urn:a\turn:b",
+        'urn:"a',
+        "urn:\\a",
+        "urn:\u00e9",
+        "a" * 513,
+    ],
+)
+async def test_bad_acr_values_is_refused(admin, root, profile, value):
+    await register(admin, root)
+    with pytest.raises(web.HTTPBadRequest) as refused:
+        await create(admin, profile, acr_values=value)
+    assert "acr_values must be" in refused.value.reason
