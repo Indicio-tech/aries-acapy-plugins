@@ -458,7 +458,7 @@ async def test_post_response_processing_error_is_fixed(
     """An exception that escapes the verifiers is stored as a fixed message;
     its text, which can come from parsing holder data, is only logged."""
     module = "oid4vc.public_routes.verification"
-    record = MagicMock(pres_def_id=None, dcql_query_id="dcql-001")
+    record = MagicMock(pres_def_id=None, dcql_query_id="dcql-001", response_uri=None)
     record.save = AsyncMock()
     monkeypatch.setattr(
         f"{module}.OID4VPPresentation.retrieve_by_id", AsyncMock(return_value=record)
